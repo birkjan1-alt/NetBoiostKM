@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox, ttk
@@ -51,7 +52,24 @@ def default_gateway():
 
 
 def ping(ip):
-    run(["ping", "-n", "1", "-w", "400", str(ip)], timeout=3)
+    """True, jeśli urządzenie odpowiedziało na ping."""
+    return "TTL=" in run(["ping", "-n", "2", "-w", "700", str(ip)], timeout=6).upper()
+
+
+def neighbors():
+    """{ip: (mac, stan)} z tablicy sąsiadów Windows."""
+    res = {}
+    ps = ("Get-NetNeighbor -AddressFamily IPv4 | ForEach-Object "
+          "{ '{0} {1} {2}' -f $_.IPAddress, $_.LinkLayerAddress, $_.State }")
+    for line in run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], timeout=15).splitlines():
+        p = line.split()
+        if len(p) == 3 and re.fullmatch(r"([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}", p[1]):
+            res[p[0]] = (p[1].lower(), p[2])
+    if not res:  # zapas: arp -a (bez informacji o stanie)
+        for ip, mac in re.findall(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:-[0-9a-f]{2}){5})",
+                                  run(["arp", "-a"]), re.I):
+            res[ip] = (mac.lower(), "Unknown")
+    return res
 
 
 OUI = {
@@ -135,27 +153,47 @@ def hostname(ip):
 
 
 def scan():
-    """Zwraca listę (ip, nazwa, mac) urządzeń w sieci lokalnej (/24)."""
+    """Zwraca listę (ip, nazwa, producent, mac) urządzeń, które TERAZ są w sieci (/24)."""
     me = local_ip()
     net = ipaddress.ip_network(f"{me}/24", strict=False)
+    hosts = [str(h) for h in net.hosts()]
     with ThreadPoolExecutor(64) as ex:
-        list(ex.map(ping, net.hosts()))
+        replied = {h for h, ok in zip(hosts, ex.map(ping, hosts)) if ok}
+    time.sleep(1.5)  # daj Windowsowi czas na uaktualnienie stanów ARP
     found = {}
-    for ip, mac in re.findall(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:[-:][0-9a-f]{2}){5})",
-                              run(["arp", "-a"]), re.I):
-        if ipaddress.ip_address(ip) in net and not ip.endswith(".255"):
-            found[ip] = mac.lower()
-    found.setdefault(me, "(ten komputer)")
+    for ip, (mac, state) in neighbors().items():
+        try:
+            if ipaddress.ip_address(ip) not in net or ip == me:
+                continue
+        except ValueError:
+            continue
+        if mac == "ff-ff-ff-ff-ff-ff" or mac.startswith("01-00-5e"):
+            continue
+        # tylko urządzenia, które odpowiedziały na ping albo mają świeży wpis ARP;
+        # stare wpisy (Stale/Unreachable/Incomplete) po wyłączeniu Wi-Fi są pomijane
+        if ip in replied or state in ("Reachable", "Permanent"):
+            found[ip] = mac
+    found[me] = "(ten komputer)"
+    try:  # log diagnostyczny: %TEMP%\\netguard.log
+        import os
+        with open(os.path.join(os.environ.get("TEMP", "."), "netguard.log"), "w", encoding="utf-8") as f:
+            f.write(f"me={me} net={net}\nreplied={sorted(replied)}\nneighbors={neighbors()}\nfound={found}\n")
+    except Exception:
+        pass
     gw = default_gateway()
     with ThreadPoolExecutor(32) as ex:
         names = list(ex.map(hostname, found))
     rows = []
     for ip, n in zip(found, names):
+        v = vendor(found[ip]) if ip != me else "-"
         if ip == me:
             n = socket.gethostname() + " (ten komputer)"
-        elif ip == gw:
-            n = (n if n != "-" else "router") + " (router)"
-        rows.append((ip, n, vendor(found[ip]) if ip != me else "-", found[ip]))
+        else:
+            if n == "-":
+                n = f"{v} (nazwa nieznana)" if v not in ("-",) else "(nazwa nieznana)"
+            if ip == gw:
+                n += " (router)"
+        rows.append((ip, n, v, found[ip]))
     rows.sort(key=lambda r: ipaddress.ip_address(r[0]))
     return rows, me
 
