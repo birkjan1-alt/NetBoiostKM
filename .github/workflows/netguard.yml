@@ -1,0 +1,49 @@
+name: Build NetGuard
+
+on:
+  push:
+    branches: [main, add-netguard]
+    paths: ["netguard/**", ".github/workflows/netguard.yml"]
+    tags: ["netguard-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: |
+          pip install -r netguard/requirements.txt
+          pip install pyinstaller
+
+      - name: Build exe
+        working-directory: netguard
+        run: pyinstaller --noconsole --onefile --name NetGuard --distpath ../dist --workpath ../build_ng --specpath ../build_ng netguard.py --paths .
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $env:APP_VERSION = if ("${{ github.ref_name }}" -like "netguard-v*") { "${{ github.ref_name }}".Substring(10) } else { "0.0.0-dev" }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" netguard\installer.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetGuard-Setup
+          path: installer_out/NetGuard-Setup.exe
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/netguard-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            installer_out/NetGuard-Setup.exe
+            dist/NetGuard.exe
