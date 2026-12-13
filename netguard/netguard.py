@@ -22,8 +22,18 @@ NOWIN = 0x08000000 if sys.platform == "win32" else 0  # bez migających okien ko
 
 
 def run(cmd, timeout=10):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                          creationflags=NOWIN, errors="ignore").stdout
+    try:
+        out = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=timeout,
+                             creationflags=NOWIN).stdout
+    except Exception:
+        return ""
+    for enc in ("utf-8", "cp852", "cp1250", "cp1252"):
+        try:
+            return out.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return out.decode("utf-8", "ignore")
 
 
 def local_ip():
@@ -53,7 +63,7 @@ def scan():
     with ThreadPoolExecutor(64) as ex:
         list(ex.map(ping, net.hosts()))
     found = {}
-    for ip, mac in re.findall(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:-[0-9a-f]{2}){5})",
+    for ip, mac in re.findall(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:[-:][0-9a-f]{2}){5})",
                               run(["arp", "-a"]), re.I):
         if ipaddress.ip_address(ip) in net and not ip.endswith(".255"):
             found[ip] = mac.lower()
@@ -117,7 +127,8 @@ class App:
         try:
             rows, me = scan()
         except Exception as e:
-            self.root.after(0, lambda: self.status.config(text=f"Błąd: {e}"))
+            msg = f"Błąd: {type(e).__name__}: {e}"
+            self.root.after(0, lambda: self.status.config(text=msg))
             return
         self.root.after(0, lambda: self._fill(rows, me))
 
