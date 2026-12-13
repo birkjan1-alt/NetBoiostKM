@@ -41,9 +41,13 @@ jobs:
           path: installer_out/NetGuard-Setup.exe
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/netguard-v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/netguard-v') && github.ref_name || 'netguard-latest' }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ startsWith(github.ref, 'refs/tags/netguard-v') && github.ref_name || 'NetGuard (najnowsza wersja)' }}
+          body: Instalator NetGuard dla Windows 11 - ikona w zasobniku z lista urzadzen w sieci.
+          make_latest: true
           files: |
             installer_out/NetGuard-Setup.exe
             dist/NetGuard.exe
